@@ -66,6 +66,38 @@ Cached values must be `Serializable` (see Limitations). Use the annotation on a 
 | The method throws | Nothing is cached and the exception propagates |
 | Redis unavailable | The method is called directly (`FAIL_OPEN`) or an exception is thrown (`FAIL_CLOSED`) |
 
+## Errors
+
+| Exception | When | Status in Spring MVC |
+|---|---|---|
+| `CacheLoadTimeoutException` | Waiting for another caller's load timed out (`on-wait-timeout: FAIL`) | `503` |
+| `CacheStoreException` | Redis could not be reached (`on-store-failure: FAIL_CLOSED`) | `503` |
+
+Both are public, so an application can map them differently with its own `@ExceptionHandler`. Exceptions thrown by your own method are never wrapped or cached.
+
+## Metrics
+
+If Micrometer is on the classpath and a `MeterRegistry` bean exists, the starter publishes:
+
+| Metric | Tag | Values |
+|---|---|---|
+| `cache.stampede.requests` | `outcome` | `hit`, `negative_hit`, `loaded`, `waited`, `wait_timeout`, `load_error`, `store_unavailable` |
+| `cache.stampede.loads` | `result` | `success`, `error` (one per real call of your method) |
+| `cache.stampede.load.time` | `result` | timer for your method |
+| `cache.stampede.store.errors` | `operation` | `read`, `lock`, `write`, `evict`, `unlock` |
+
+`cache.stampede.loads` is the one to watch: under a stampede it stays at one per key. Without Micrometer the starter runs normally and records nothing.
+
+## When Redis is down
+
+| Operation | `FAIL_OPEN` (default) | `FAIL_CLOSED` |
+|---|---|---|
+| Read or claim the load lock | Calls your method without the cache | Throws `CacheStoreException` |
+| Write the loaded value | Returns the value, logs a warning | Returns the value, logs a warning |
+| Evict an entry | Logs a warning, the entry stays until its TTL | Throws `CacheStoreException` |
+
+With `FAIL_OPEN` and Redis down, every request reaches your database. A cache outage can therefore become a database load problem.
+
 ## Configuration
 
 ```yaml
@@ -99,12 +131,13 @@ cache-stampede:
 ## Roadmap
 
 - [x] Cache core (read, single-flight load, jittered TTL)
-- [ ] `@StampedeCache` aspect
-- [ ] Negative caching, eviction
-- [ ] Early refresh (stale-while-revalidate)
-- [ ] Failure modes and metrics
+- [x] `@StampedeCache` aspect
+- [x] Negative caching, eviction
+- [x] Failure modes and metrics
 - [ ] Demo app
 - [ ] v0.1.0 release
+
+Planned for later: early refresh (stale-while-revalidate), an in-JVM (L1) cache, pluggable serializers.
 
 ## Requirements
 

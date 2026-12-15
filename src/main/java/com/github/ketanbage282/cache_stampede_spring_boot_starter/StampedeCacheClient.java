@@ -1,5 +1,6 @@
 package com.github.ketanbage282.cache_stampede_spring_boot_starter;
 
+import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.ThreadLocalRandom;
 import java.util.concurrent.TimeUnit;
@@ -14,12 +15,29 @@ public class StampedeCacheClient {
     private static final long MIN_POLL_MILLIS = 10;
     private static final long MAX_POLL_MILLIS = 50;
 
+    /**
+     * Internal signal: the cache store could not be reached. It never leaves this class, so an
+     * exception thrown by the user's own method can never be mistaken for a Redis failure.
+     */
+    private static final class StoreUnavailable extends RuntimeException {
+
+        StoreUnavailable(String operation, Throwable cause) {
+            super("Cache store unavailable during " + operation, cause);
+        }
+    }
+
     private final CacheStore store;
     private final CacheStampedeProperties props;
+    private final CacheMetrics metrics;
 
     public StampedeCacheClient(CacheStore store, CacheStampedeProperties props) {
+        this(store, props, CacheMetrics.NOOP);
+    }
+
+    public StampedeCacheClient(CacheStore store, CacheStampedeProperties props, CacheMetrics metrics) {
         this.store = store;
         this.props = props;
+        this.metrics = metrics;
     }
 
     /** Convenience form for loaders that throw no checked exceptions. */
@@ -34,16 +52,45 @@ public class StampedeCacheClient {
     }
 
     /** Returns the cached value, loading it once across all callers when it is missing. */
-    @SuppressWarnings("unchecked")
     public <T> T getOrLoad(String cache, String key, LoadOptions options, Loader<T> loader) throws Throwable {
         String logicalKey = cache + ":" + key;
+        try {
+            return readOrLoad(logicalKey, options, loader);
+        } catch (StoreUnavailable e) {
+            // The loader has not run yet: StoreUnavailable is only thrown by reads and lock attempts.
+            metrics.request("store_unavailable");
+            if (props.getOnStoreFailure() == StoreFailureMode.FAIL_CLOSED) {
+                throw new CacheStoreException("The cache store is unavailable for '" + logicalKey + "'", e.getCause());
+            }
+            log.warn("{} for '{}', calling the method without the cache (fail-open)",
+                    e.getMessage(), logicalKey, e.getCause());
+            return timedLoad(loader);
+        }
+    }
 
-        Optional<CacheEntry> cached = store.get(logicalKey);
+    public void evict(String cache, String key) {
+        String logicalKey = cache + ":" + key;
+        try {
+            store.evict(logicalKey);
+        } catch (RuntimeException e) {
+            metrics.storeError("evict");
+            if (props.getOnStoreFailure() == StoreFailureMode.FAIL_CLOSED) {
+                throw new CacheStoreException("Could not evict '" + logicalKey + "'", e);
+            }
+            log.warn("Could not evict '{}'. The entry stays cached until its ttl runs out.", logicalKey, e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private <T> T readOrLoad(String logicalKey, LoadOptions options, Loader<T> loader) throws Throwable {
+        Optional<CacheEntry> cached = read(logicalKey);
         if (cached.isPresent()) {
-            return (T) cached.get().valueOrNull();
+            CacheEntry entry = cached.get();
+            metrics.request(entry.nullValue() ? "negative_hit" : "hit");
+            return (T) entry.valueOrNull();
         }
 
-        Optional<String> token = store.tryLockLoad(logicalKey, props.getLoadLease());
+        Optional<String> token = lock(logicalKey);
         if (token.isPresent()) {
             return loadAsWinner(logicalKey, token.get(), options, loader);
         }
@@ -54,28 +101,26 @@ public class StampedeCacheClient {
             if (!pause(deadline)) {
                 break; // interrupted
             }
-            cached = store.get(logicalKey);
+            cached = read(logicalKey);
             if (cached.isPresent()) {
+                metrics.request("waited");
                 return (T) cached.get().valueOrNull();
             }
             // The lock may have been released without a value (the loader threw). Then take over.
-            token = store.tryLockLoad(logicalKey, props.getLoadLease());
+            token = lock(logicalKey);
             if (token.isPresent()) {
                 return loadAsWinner(logicalKey, token.get(), options, loader);
             }
         }
 
+        metrics.request("wait_timeout");
         if (props.getOnWaitTimeout() == WaitTimeoutMode.FAIL) {
             throw new CacheLoadTimeoutException(logicalKey);
         }
         log.warn("Timed out waiting for '{}' to be loaded elsewhere, loading it in this caller", logicalKey);
-        T value = loader.load();
+        T value = timedLoad(loader);
         write(logicalKey, value, options);
         return value;
-    }
-
-    public void evict(String cache, String key) {
-        store.evict(cache + ":" + key);
     }
 
     @SuppressWarnings("unchecked")
@@ -83,28 +128,75 @@ public class StampedeCacheClient {
             throws Throwable {
         try {
             // Another caller may have stored the value between our miss and winning the lock.
-            Optional<CacheEntry> again = store.get(logicalKey);
+            Optional<CacheEntry> again = read(logicalKey);
             if (again.isPresent()) {
+                metrics.request("waited");
                 return (T) again.get().valueOrNull();
             }
-            T value = loader.load();
+            T value;
+            try {
+                value = timedLoad(loader);
+            } catch (Throwable t) {
+                metrics.request("load_error");
+                throw t;
+            }
             write(logicalKey, value, options);
+            metrics.request("loaded");
             return value;
         } finally {
             unlockQuietly(logicalKey, token);
         }
     }
 
-    private void write(String logicalKey, Object value, LoadOptions options) {
-        if (value == null) {
-            if (options.cacheNulls()) {
-                store.put(logicalKey, CacheEntry.nullEntry(0),
-                        TtlJitter.apply(options.nullTtl(), options.jitterPercent()));
-            }
-            return;
+    /** Calls the user's method and records the load. Exceptions from the method propagate untouched. */
+    private <T> T timedLoad(Loader<T> loader) throws Throwable {
+        long begin = System.nanoTime();
+        try {
+            T value = loader.load();
+            metrics.load("success", Duration.ofNanos(System.nanoTime() - begin));
+            return value;
+        } catch (Throwable t) {
+            metrics.load("error", Duration.ofNanos(System.nanoTime() - begin));
+            throw t;
         }
-        store.put(logicalKey, CacheEntry.of(value, 0),
-                TtlJitter.apply(options.ttl(), options.jitterPercent()));
+    }
+
+    private Optional<CacheEntry> read(String logicalKey) {
+        try {
+            return store.get(logicalKey);
+        } catch (RuntimeException e) {
+            metrics.storeError("read");
+            throw new StoreUnavailable("read", e);
+        }
+    }
+
+    private Optional<String> lock(String logicalKey) {
+        try {
+            return store.tryLockLoad(logicalKey, props.getLoadLease());
+        } catch (RuntimeException e) {
+            metrics.storeError("lock");
+            throw new StoreUnavailable("lock", e);
+        }
+    }
+
+    private void write(String logicalKey, Object value, LoadOptions options) {
+        try {
+            if (value == null) {
+                if (options.cacheNulls()) {
+                    store.put(logicalKey, CacheEntry.nullEntry(0),
+                            TtlJitter.apply(options.nullTtl(), options.jitterPercent()));
+                }
+                return;
+            }
+            store.put(logicalKey, CacheEntry.of(value, 0),
+                    TtlJitter.apply(options.ttl(), options.jitterPercent()));
+        } catch (IllegalArgumentException e) {
+            throw e; // the value cannot be cached (for example not Serializable): a programming error, so surface it
+        } catch (RuntimeException e) {
+            // The value is already loaded, so a failed write must not fail the request.
+            metrics.storeError("write");
+            log.warn("Could not store '{}' in the cache, returning the loaded value anyway", logicalKey, e);
+        }
     }
 
     private void unlockQuietly(String logicalKey, String token) {
@@ -112,6 +204,7 @@ public class StampedeCacheClient {
             store.unlockLoad(logicalKey, token);
         } catch (RuntimeException e) {
             // The load lock expires on its own, so a failed unlock must not hide the real result.
+            metrics.storeError("unlock");
             log.warn("Could not release the load lock for '{}'", logicalKey, e);
         }
     }
