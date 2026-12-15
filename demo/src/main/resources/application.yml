@@ -1,0 +1,23 @@
+spring:
+  application:
+    name: cache-stampede-demo
+  data:
+    redis:
+      host: localhost
+      port: 6379
+
+server:
+  error:
+    include-message: always
+
+instance:
+  name: local
+
+cache-stampede:
+  default-ttl: 5m
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,metrics
