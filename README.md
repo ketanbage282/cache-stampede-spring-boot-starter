@@ -1,0 +1,113 @@
+# cache-stampede-spring-boot-starter
+
+[![CI](https://github.com/ketanbage282/cache-stampede-spring-boot-starter/actions/workflows/ci.yml/badge.svg)](https://github.com/ketanbage282/cache-stampede-spring-boot-starter/actions/workflows/ci.yml)
+[![](https://jitpack.io/v/ketanbage282/cache-stampede-spring-boot-starter.svg)](https://jitpack.io/#ketanbage282/cache-stampede-spring-boot-starter)
+
+Stampede-safe caching for Spring Boot with a single annotation, backed by Redis.
+
+> **Status: in development.** The API below is the planned design.
+
+## Why
+
+When a hot cache entry expires, every request that arrives before it is reloaded misses and hits the database at once. Many entries cached with the same TTL expire together, and requests for keys that don't exist miss every time. Spring's `@Cacheable(sync = true)` only coordinates inside one JVM, so with several instances you still get one load per instance.
+
+This starter makes **one caller per key, across all instances,** load the value while the others wait for it, spreads expiry times with jitter, and caches "not found" answers briefly.
+
+## Install (JitPack)
+
+```xml
+<repositories>
+  <repository>
+    <id>jitpack.io</id>
+    <url>https://jitpack.io</url>
+  </repository>
+</repositories>
+
+<dependency>
+  <groupId>com.github.ketanbage282</groupId>
+  <artifactId>cache-stampede-spring-boot-starter</artifactId>
+  <version>v0.1.0</version>
+</dependency>
+```
+
+Your app needs Spring Data Redis and a running Redis.
+
+## Usage
+
+```java
+@StampedeCache(cache = "events", key = "#eventId", ttl = "10m", jitterPercent = 10)
+public Event getEvent(String eventId) {
+    return eventRepository.findById(eventId).orElse(null);
+}
+```
+
+| Attribute | Meaning |
+|---|---|
+| `cache` | Logical cache name |
+| `key` | SpEL expression for the cache key |
+| `ttl` | How long a value stays cached |
+| `jitterPercent` | Random spread of the TTL, so entries do not expire together |
+| `cacheNulls` / `nullTtl` | Cache a `null` result briefly |
+| `waitTime` | How long to wait for another caller's load |
+
+Cached values must be `Serializable` (see Limitations). Use the annotation on a public method of a Spring bean, called from another bean.
+
+## Behaviour
+
+| Case | Result |
+|---|---|
+| Value is cached | Returned without calling the method |
+| Not cached, nobody is loading it | This caller loads it, caches it and returns it |
+| Not cached, another caller is loading it | Waits for that value, then returns it |
+| The wait times out | Loads it itself (`on-wait-timeout: LOAD`) or throws (`FAIL`) |
+| The method returns `null` | A null marker is cached for `nullTtl` |
+| The method throws | Nothing is cached and the exception propagates |
+| Redis unavailable | The method is called directly (`FAIL_OPEN`) or an exception is thrown (`FAIL_CLOSED`) |
+
+## Configuration
+
+```yaml
+cache-stampede:
+  enabled: true
+  key-prefix: "stampede:"
+  default-ttl: 10m
+  default-jitter-percent: 10
+  default-null-ttl: 30s
+  default-wait-time: 5s
+  load-lease: 30s
+  on-store-failure: FAIL_OPEN
+  on-wait-timeout: LOAD
+```
+
+## How it works
+
+1. Read the entry from Redis. If it is there, return it.
+2. On a miss, try to claim a short load lock with `SET NX PX`. The winner calls the method, writes the value with a jittered TTL and releases the lock (token-checked, with Lua).
+3. The other callers poll the cache until the value appears, up to `waitTime`.
+4. A `null` result is stored as a marker with its own short TTL.
+
+## Limitations
+
+- One Redis instance, not Redlock.
+- Cached values use JDK serialization by default, so they must implement `Serializable`. The codec is a replaceable bean.
+- If a load runs longer than `load-lease`, a second caller may load the same key.
+- Cached data can be stale for up to `ttl`. Include the user in the key for per-user data.
+- No in-JVM (L1) cache yet.
+
+## Roadmap
+
+- [ ] Cache core (read, single-flight load, jittered TTL)
+- [ ] `@StampedeCache` aspect
+- [ ] Negative caching, eviction
+- [ ] Early refresh (stale-while-revalidate)
+- [ ] Failure modes and metrics
+- [ ] Demo app
+- [ ] v0.1.0 release
+
+## Requirements
+
+Java 17+, Spring Boot 4.x, Redis 6+.
+
+## License
+
+MIT
