@@ -96,7 +96,7 @@ cache-stampede:
 
 ## Roadmap
 
-- [ ] Cache core (read, single-flight load, jittered TTL)
+- [x] Cache core (read, single-flight load, jittered TTL)
 - [ ] `@StampedeCache` aspect
 - [ ] Negative caching, eviction
 - [ ] Early refresh (stale-while-revalidate)
