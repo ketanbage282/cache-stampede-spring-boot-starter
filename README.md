@@ -34,6 +34,8 @@ Your app needs Spring Data Redis and a running Redis.
 
 To remove an entry after an update, use `@StampedeEvict`. It runs after the method returns successfully:
 
+## Usage
+
 ```java
 @StampedeEvict(cache = "events", key = "#eventId")
 public void updateEvent(String eventId, EventUpdate update) { ... }
@@ -53,6 +55,27 @@ Parameter names are available in the key expression (`#eventId`, and also `#p0` 
 | `waitTime` | How long to wait for another caller's load |
 
 Cached values must be `Serializable` (see Limitations). Use the annotation on a public method of a Spring bean, called from another bean.
+
+## Demo
+
+[`demo/`](demo) runs two instances of a small events API against one Redis. 200 requests hit an uncached event at the same moment, first through a typical hand-written cache and then through `@StampedeCache`. A counter in Redis counts the real "database" queries from both instances.
+
+| | Database queries for 200 concurrent requests |
+|---|---|
+| Hand-written cache | well over 100 |
+| `@StampedeCache` | 1 |
+
+```powershell
+docker compose up -d
+$env:SERVER_PORT = "8081"; $env:INSTANCE_NAME = "A"; .\mvnw.cmd -f demo/pom.xml spring-boot:run
+```
+
+In a second terminal, the same with `8082` and `B`. In a third:
+
+```powershell
+cd demo
+.\demo.ps1
+```
 
 ## Behaviour
 
@@ -127,27 +150,6 @@ cache-stampede:
 - If a load runs longer than `load-lease`, a second caller may load the same key.
 - Cached data can be stale for up to `ttl`. Include the user in the key for per-user data.
 - No in-JVM (L1) cache yet.
-
-## Demo
-
-[`demo/`](demo) runs two instances of a small events API against one Redis. 200 requests hit an uncached event at the same moment, first through a typical hand-written cache and then through `@StampedeCache`. A counter in Redis counts the real "database" queries from both instances.
-
-| | Database queries for 200 concurrent requests |
-|---|---|
-| Hand-written cache | well over 100 |
-| `@StampedeCache` | 1 |
-
-```powershell
-docker compose up -d
-$env:SERVER_PORT = "8081"; $env:INSTANCE_NAME = "A"; .\mvnw.cmd -f demo/pom.xml spring-boot:run
-```
-
-In a second terminal, the same with `8082` and `B`. In a third:
-
-```powershell
-cd demo
-.\demo.ps1
-```
 
 ## Roadmap
 
