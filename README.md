@@ -32,14 +32,16 @@ This starter makes **one caller per key, across all instances,** load the value 
 
 Your app needs Spring Data Redis and a running Redis.
 
-## Usage
+To remove an entry after an update, use `@StampedeEvict`. It runs after the method returns successfully:
 
 ```java
-@StampedeCache(cache = "events", key = "#eventId", ttl = "10m", jitterPercent = 10)
-public Event getEvent(String eventId) {
-    return eventRepository.findById(eventId).orElse(null);
-}
+@StampedeEvict(cache = "events", key = "#eventId")
+public void updateEvent(String eventId, EventUpdate update) { ... }
 ```
+
+`Optional` return types are supported: the content is cached, and an empty `Optional` is cached as a short-lived marker. `void` methods are rejected. The aspect runs before `@Transactional`, so a cache read happens before a transaction opens and an eviction happens after it commits.
+
+Parameter names are available in the key expression (`#eventId`, and also `#p0` and `#a0`). Compile with `-parameters` (the default with `spring-boot-starter-parent`). Use the annotations on public methods of a Spring bean, called from another bean. Calls from inside the same class are not intercepted.
 
 | Attribute | Meaning |
 |---|---|

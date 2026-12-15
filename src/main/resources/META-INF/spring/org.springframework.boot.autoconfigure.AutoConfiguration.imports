@@ -1,1 +1,2 @@
 com.github.ketanbage282.cache_stampede_spring_boot_starter.CacheStampedeAutoConfiguration
+com.github.ketanbage282.cache_stampede_spring_boot_starter.CacheStampedeAspectAutoConfiguration
