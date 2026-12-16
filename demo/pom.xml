@@ -19,7 +19,7 @@
 
     <properties>
         <java.version>17</java.version>
-        <starter.version>0.1.0</starter.version>
+        <starter.version>v0.1.0</starter.version>
     </properties>
 
     <dependencies>
@@ -41,7 +41,12 @@
             <version>${starter.version}</version>
         </dependency>
     </dependencies>
-
+    <repositories>
+        <repository>
+            <id>jitpack.io</id>
+            <url>https://jitpack.io</url>
+        </repository>
+    </repositories>
     <build>
         <plugins>
             <plugin>
