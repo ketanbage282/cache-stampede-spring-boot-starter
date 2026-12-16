@@ -19,7 +19,7 @@
 
     <properties>
         <java.version>17</java.version>
-        <starter.version>0.0.1</starter.version>
+        <starter.version>0.1.0</starter.version>
     </properties>
 
     <dependencies>

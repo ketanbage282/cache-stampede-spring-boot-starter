@@ -5,8 +5,7 @@
 
 Stampede-safe caching for Spring Boot with a single annotation, backed by Redis.
 
-> **Status: in development.** The API below is the planned design.
-
+> **Status: v0.1.0.** First release. Single-flight loading, TTL jitter, negative caching, eviction, failure modes and metrics are implemented and covered by tests, including the two-instance demo.
 ## Why
 
 When a hot cache entry expires, every request that arrives before it is reloaded misses and hits the database at once. Many entries cached with the same TTL expire together, and requests for keys that don't exist miss every time. Spring's `@Cacheable(sync = true)` only coordinates inside one JVM, so with several instances you still get one load per instance.
@@ -143,13 +142,12 @@ cache-stampede:
 3. The other callers poll the cache until the value appears, up to `waitTime`.
 4. A `null` result is stored as a marker with its own short TTL.
 
-## Limitations
-
 - One Redis instance, not Redlock.
 - Cached values use JDK serialization by default, so they must implement `Serializable`. The codec is a replaceable bean.
 - If a load runs longer than `load-lease`, a second caller may load the same key.
 - Cached data can be stale for up to `ttl`. Include the user in the key for per-user data.
-- No in-JVM (L1) cache yet.
+- With `FAIL_OPEN` and Redis down, every request reaches your database.
+- No early refresh yet: when an entry expires, callers wait for the reload.
 
 ## Roadmap
 
@@ -158,10 +156,9 @@ cache-stampede:
 - [x] Negative caching, eviction
 - [x] Failure modes and metrics
 - [x] Demo app
-- [ ] v0.1.0 release
+- [x] v0.1.0 release
 
 Planned for later: early refresh (stale-while-revalidate), an in-JVM (L1) cache, pluggable serializers.
-
 ## Requirements
 
 Java 17+, Spring Boot 4.x, Redis 6+.

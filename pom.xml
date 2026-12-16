@@ -10,7 +10,7 @@
 	</parent>
 	<groupId>com.github.ketanbage282</groupId>
 	<artifactId>cache-stampede-spring-boot-starter</artifactId>
-	<version>0.0.1</version>
+	<version>0.1.0</version>
 	<name>cache-stampede-spring-boot-starter</name>
 	<description>Stampede-safe caching for Spring Boot with a single annotation, backed by Redis.</description>
 	<url/>
